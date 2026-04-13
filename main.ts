@@ -9,15 +9,22 @@ import {
 } from "obsidian";
 import * as fs from "fs";
 import * as path from "path";
+import * as os from "os";
 
 interface CloneVaultPluginSettings {
 	defaultVaultLocation: string;
 	foldersToCopy: string; // Comma or line-separated
+	configOnly: boolean;
+	addToVaultList: boolean;
+	settingsToDelete: string; // Comma or line-separated filenames under .obsidian/
 }
 
 const DEFAULT_SETTINGS: CloneVaultPluginSettings = {
 	defaultVaultLocation: "",
 	foldersToCopy: "",
+	configOnly: false,
+	addToVaultList: true,
+	settingsToDelete: "workspaces.json",
 };
 
 class NamePromptModal extends Modal {
@@ -82,16 +89,27 @@ export default class CloneVaultPlugin extends Plugin {
 								this.settings.defaultVaultLocation,
 								vaultName,
 							);
+							const configDir = this.app.vault.configDir;
 
-							await copyObsidianFolder(
+							copyObsidianFolder(
 								currentVaultPath,
 								newVaultPath,
+								configDir,
+								this.settings.settingsToDelete,
 							);
-							await copyFolderStructure(
-								currentVaultPath,
-								newVaultPath,
-								this.settings.foldersToCopy,
-							);
+
+							if (!this.settings.configOnly) {
+								copyFolderStructure(
+									currentVaultPath,
+									newVaultPath,
+									configDir,
+									this.settings.foldersToCopy,
+								);
+							}
+
+							if (this.settings.addToVaultList) {
+								addVaultToObsidian(newVaultPath);
+							}
 
 							new Notice(
 								`Vault "${vaultName}" created successfully!`,
@@ -148,29 +166,79 @@ class CloneVaultPluginSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName("Folders to copy with files")
-			.setDesc("Comma or line-separated folder names to copy entirely.")
+			.setName("Config only")
+			.setDesc(
+				"Copy only the .obsidian config folder. No user content or folder structure will be copied.",
+			)
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.configOnly)
+					.onChange(async (value) => {
+						this.plugin.settings.configOnly = value;
+						await this.plugin.saveSettings();
+						this.display();
+					}),
+			);
+
+		if (!this.plugin.settings.configOnly) {
+			new Setting(containerEl)
+				.setName("Folders to copy with files")
+				.setDesc(
+					"Comma or line-separated folder names to copy entirely. " +
+					"All other folders will have their structure recreated but files left behind.",
+				)
+				.addTextArea((textArea) =>
+					textArea
+						.setPlaceholder("templates, media, etc.")
+						.setValue(this.plugin.settings.foldersToCopy)
+						.onChange(async (value) => {
+							this.plugin.settings.foldersToCopy = value;
+							await this.plugin.saveSettings();
+						}),
+				);
+		}
+
+		new Setting(containerEl)
+			.setName("Add to vault list")
+			.setDesc(
+				"Automatically register the new vault in Obsidian's vault switcher.",
+			)
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.addToVaultList)
+					.onChange(async (value) => {
+						this.plugin.settings.addToVaultList = value;
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName("Config files to delete from clone")
+			.setDesc(
+				"Files inside .obsidian/ to remove from the new vault after cloning. " +
+				"Use this to prevent state-heavy config (e.g. workspace layouts with " +
+				"generated IDs) from carrying over. One filename per line.",
+			)
 			.addTextArea((textArea) =>
 				textArea
-					.setPlaceholder("templates, media, etc.")
-					.setValue(this.plugin.settings.foldersToCopy)
+					.setPlaceholder("workspaces.json")
+					.setValue(this.plugin.settings.settingsToDelete)
 					.onChange(async (value) => {
-						this.plugin.settings.foldersToCopy = value;
+						this.plugin.settings.settingsToDelete = value;
 						await this.plugin.saveSettings();
 					}),
 			);
 	}
 }
 
-async function copyObsidianFolder(
+function copyObsidianFolder(
 	currentVaultPath: string,
 	newVaultPath: string,
+	configDir: string,
+	settingsToDelete: string,
 ) {
-	const oldConfigFolder = path.join(
-		currentVaultPath,
-		this.app.vault.configDir,
-	);
-	const newConfigFolder = path.join(newVaultPath, this.app.vault.configDir);
+	const oldConfigFolder = path.join(currentVaultPath, configDir);
+	const newConfigFolder = path.join(newVaultPath, configDir);
 	if (!fs.existsSync(oldConfigFolder)) return;
 
 	fs.mkdirSync(newVaultPath, { recursive: true });
@@ -187,6 +255,17 @@ async function copyObsidianFolder(
 			copyDirectory(src, dest);
 		} else {
 			fs.copyFileSync(src, dest);
+		}
+	}
+
+	const filesToDelete = settingsToDelete
+		.split(/[\n,]+/)
+		.map((f) => f.trim())
+		.filter(Boolean);
+	for (const file of filesToDelete) {
+		const filePath = path.join(newConfigFolder, file);
+		if (fs.existsSync(filePath)) {
+			fs.rmSync(filePath, { recursive: true });
 		}
 	}
 }
@@ -207,9 +286,10 @@ function copyDirectory(src: string, dest: string) {
 	}
 }
 
-async function copyFolderStructure(
+function copyFolderStructure(
 	currentVaultPath: string,
 	newVaultPath: string,
+	configDir: string,
 	foldersToCopyStr: string,
 ) {
 	const foldersToCopy = foldersToCopyStr
@@ -219,8 +299,7 @@ async function copyFolderStructure(
 
 	const entries = fs.readdirSync(currentVaultPath, { withFileTypes: true });
 	for (const entry of entries) {
-		if (!entry.isDirectory() || entry.name === this.app.vault.configDir)
-			continue;
+		if (!entry.isDirectory() || entry.name === configDir) continue;
 
 		const folderPath = path.join(currentVaultPath, entry.name);
 		const newFolderPath = path.join(newVaultPath, entry.name);
@@ -229,11 +308,54 @@ async function copyFolderStructure(
 		if (foldersToCopy.includes(entry.name)) {
 			copyDirectory(folderPath, newFolderPath);
 		} else {
-			await copyFolderStructure(
+			copyFolderStructure(
 				folderPath,
 				newFolderPath,
+				configDir,
 				foldersToCopyStr,
 			);
 		}
 	}
+}
+
+function getObsidianConfigPath(): string | null {
+	const platform = process.platform;
+	if (platform === "win32") {
+		const appData = process.env.APPDATA;
+		if (!appData) return null;
+		return path.join(appData, "obsidian", "obsidian.json");
+	} else if (platform === "darwin") {
+		return path.join(
+			os.homedir(),
+			"Library",
+			"Application Support",
+			"obsidian",
+			"obsidian.json",
+		);
+	} else {
+		const xdgConfig =
+			process.env.XDG_CONFIG_HOME ||
+			path.join(os.homedir(), ".config");
+		return path.join(xdgConfig, "obsidian", "obsidian.json");
+	}
+}
+
+function addVaultToObsidian(vaultPath: string) {
+	const configPath = getObsidianConfigPath();
+	if (!configPath || !fs.existsSync(configPath)) return;
+
+	const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+	if (!config.vaults) config.vaults = {};
+
+	const vaultId = Array.from({ length: 16 }, () =>
+		Math.floor(Math.random() * 16).toString(16),
+	).join("");
+
+	config.vaults[vaultId] = {
+		path: vaultPath,
+		ts: Date.now(),
+		open: false,
+	};
+
+	fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
 }
