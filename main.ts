@@ -17,6 +17,7 @@ interface CloneVaultPluginSettings {
 	configOnly: boolean;
 	addToVaultList: boolean;
 	settingsToDelete: string; // Comma or line-separated filenames under .obsidian/
+	showRibbonIcon: boolean;
 }
 
 const DEFAULT_SETTINGS: CloneVaultPluginSettings = {
@@ -25,6 +26,7 @@ const DEFAULT_SETTINGS: CloneVaultPluginSettings = {
 	configOnly: false,
 	addToVaultList: true,
 	settingsToDelete: "workspaces.json",
+	showRibbonIcon: false,
 };
 
 class NamePromptModal extends Modal {
@@ -65,6 +67,7 @@ class NamePromptModal extends Modal {
 
 export default class CloneVaultPlugin extends Plugin {
 	settings: CloneVaultPluginSettings;
+	private ribbonIconEl: HTMLElement | null = null;
 
 	async onload() {
 		await this.loadSettings();
@@ -73,56 +76,73 @@ export default class CloneVaultPlugin extends Plugin {
 		this.addCommand({
 			id: "create-new-vault",
 			name: "Create new vault",
-			callback: async () => {
-				const modal = new NamePromptModal(
-					this.app,
-					async (vaultName: string) => {
-						if (!vaultName) {
-							new Notice("No vault name provided!");
-							return;
-						}
-						try {
-							const currentVaultPath = (
-								this.app.vault.adapter as FileSystemAdapter
-							).getBasePath();
-							const newVaultPath = path.join(
-								this.settings.defaultVaultLocation,
-								vaultName,
-							);
-							const configDir = this.app.vault.configDir;
-
-							copyObsidianFolder(
-								currentVaultPath,
-								newVaultPath,
-								configDir,
-								this.settings.settingsToDelete,
-							);
-
-							if (!this.settings.configOnly) {
-								copyFolderStructure(
-									currentVaultPath,
-									newVaultPath,
-									configDir,
-									this.settings.foldersToCopy,
-								);
-							}
-
-							if (this.settings.addToVaultList) {
-								addVaultToObsidian(newVaultPath);
-							}
-
-							new Notice(
-								`Vault "${vaultName}" created successfully!`,
-							);
-						} catch (err) {
-							console.error(err);
-							new Notice("Vault creation failed!");
-						}
-					},
-				);
-				modal.open();
-			},
+			callback: () => this.openCreateVaultModal(),
 		});
+
+		if (this.settings.showRibbonIcon) {
+			this.enableRibbonIcon();
+		}
+	}
+
+	enableRibbonIcon() {
+		this.ribbonIconEl = this.addRibbonIcon(
+			"copy",
+			"Create new vault",
+			() => this.openCreateVaultModal(),
+		);
+	}
+
+	disableRibbonIcon() {
+		this.ribbonIconEl?.remove();
+		this.ribbonIconEl = null;
+	}
+
+	openCreateVaultModal() {
+		const modal = new NamePromptModal(
+			this.app,
+			async (vaultName: string) => {
+				if (!vaultName) {
+					new Notice("No vault name provided!");
+					return;
+				}
+				try {
+					const currentVaultPath = (
+						this.app.vault.adapter as FileSystemAdapter
+					).getBasePath();
+					const newVaultPath = path.join(
+						this.settings.defaultVaultLocation,
+						vaultName,
+					);
+					const configDir = this.app.vault.configDir;
+
+					copyObsidianFolder(
+						currentVaultPath,
+						newVaultPath,
+						configDir,
+						this.settings.settingsToDelete,
+					);
+
+					if (!this.settings.configOnly) {
+						copyFolderStructure(
+							currentVaultPath,
+							newVaultPath,
+							configDir,
+							this.settings.foldersToCopy,
+						);
+					}
+
+					if (this.settings.addToVaultList) {
+						addVaultToObsidian(newVaultPath);
+					}
+
+					new Notice(`Vault "${vaultName}" created successfully!`);
+				} catch (err) {
+					console.error(err);
+					new Notice("Vault creation failed!");
+				}
+			},
+		);
+		modal.open();
 	}
 
 	async onunload() {}
@@ -209,6 +229,23 @@ class CloneVaultPluginSettingTab extends PluginSettingTab {
 					.onChange(async (value) => {
 						this.plugin.settings.addToVaultList = value;
 						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName("Show ribbon icon")
+			.setDesc("Add a button to the ribbon bar to quickly create a new vault.")
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.showRibbonIcon)
+					.onChange(async (value) => {
+						this.plugin.settings.showRibbonIcon = value;
+						await this.plugin.saveSettings();
+						if (value) {
+							this.plugin.enableRibbonIcon();
+						} else {
+							this.plugin.disableRibbonIcon();
+						}
 					}),
 			);
 
